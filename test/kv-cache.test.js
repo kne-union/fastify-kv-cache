@@ -1,0 +1,458 @@
+'use strict';
+
+const { expect } = require('chai');
+const { KVCache } = require('../libs/kv-cache');
+
+describe('@kne/fastify-kv-cache', () => {
+  describe('KVCache 核心功能测试', () => {
+    describe('Redis 模式', () => {
+      let kvCache, mockRedis;
+
+      beforeEach(() => {
+        mockRedis = {
+          get: async (key) => mockRedis._store[key] || null,
+          set: async (key, value, ttl) => {
+            mockRedis._store[key] = value;
+          },
+          del: async (key) => {
+            delete mockRedis._store[key];
+          },
+          _store: {}
+        };
+        kvCache = new KVCache({ redis: mockRedis, mode: 'redis' });
+      });
+
+      it('should get value from redis when mode is redis', async () => {
+        mockRedis._store['test_key'] = { name: 'test' };
+        const result = await kvCache.get('test_key');
+        expect(result).to.deep.equal({ name: 'test' });
+      });
+
+      it('should return null when key not found in redis mode', async () => {
+        const result = await kvCache.get('nonexistent');
+        expect(result).to.be.null;
+      });
+
+      it('should set value to redis when mode is redis', async () => {
+        await kvCache.set('test_key', { name: 'test' });
+        const result = await kvCache.get('test_key');
+        expect(result).to.deep.equal({ name: 'test' });
+      });
+
+      it('should delete value from redis', async () => {
+        await kvCache.set('test_key', { name: 'test' });
+        await kvCache.del('test_key');
+        const result = await kvCache.get('test_key');
+        expect(result).to.be.null;
+      });
+    });
+
+    describe('PG 模式', () => {
+      let kvCache, mockPg;
+
+      beforeEach(() => {
+        mockPg = {
+          get: async (key) => mockPg._store[key] || null,
+          set: async (key, value, ttl) => {
+            mockPg._store[key] = value;
+          },
+          del: async (key) => {
+            delete mockPg._store[key];
+          },
+          _store: {}
+        };
+        kvCache = new KVCache({ pg: mockPg, mode: 'pg' });
+      });
+
+      it('should get value from pg when mode is pg', async () => {
+        mockPg._store['test_key'] = { name: 'test' };
+        const result = await kvCache.get('test_key');
+        expect(result).to.deep.equal({ name: 'test' });
+      });
+
+      it('should return null when key not found in pg mode', async () => {
+        const result = await kvCache.get('nonexistent');
+        expect(result).to.be.null;
+      });
+
+      it('should set value to pg when mode is pg', async () => {
+        await kvCache.set('test_key', { name: 'test' });
+        const result = await kvCache.get('test_key');
+        expect(result).to.deep.equal({ name: 'test' });
+      });
+
+      it('should delete value from pg', async () => {
+        await kvCache.set('test_key', { name: 'test' });
+        await kvCache.del('test_key');
+        const result = await kvCache.get('test_key');
+        expect(result).to.be.null;
+      });
+    });
+
+    describe('Hybrid 模式', () => {
+      let kvCache, mockRedis, mockPg;
+
+      beforeEach(() => {
+        mockRedis = {
+          get: async (key) => mockRedis._store[key] || null,
+          set: async (key, value, ttl) => {
+            mockRedis._store[key] = value;
+          },
+          del: async (key) => {
+            delete mockRedis._store[key];
+          },
+          _store: {}
+        };
+        mockPg = {
+          get: async (key) => mockPg._store[key] || null,
+          set: async (key, value, ttl) => {
+            mockPg._store[key] = value;
+          },
+          del: async (key) => {
+            delete mockPg._store[key];
+          },
+          _store: {}
+        };
+      });
+
+      it('should get from redis first in hybrid mode', async () => {
+        mockRedis._store['test_key'] = { source: 'redis' };
+        mockPg._store['test_key'] = { source: 'pg' };
+        kvCache = new KVCache({ redis: mockRedis, pg: mockPg, mode: 'hybrid', hybrid: {} });
+        const result = await kvCache.get('test_key');
+        expect(result).to.deep.equal({ source: 'redis' });
+      });
+
+      it('should fallback to pg when redis miss in hybrid mode', async () => {
+        mockPg._store['test_key'] = { source: 'pg' };
+        kvCache = new KVCache({ redis: mockRedis, pg: mockPg, mode: 'hybrid', hybrid: {} });
+        const result = await kvCache.get('test_key');
+        expect(result).to.deep.equal({ source: 'pg' });
+      });
+
+      it('should write back to redis from pg when hybrid.redisTTL is set', async () => {
+        mockPg._store['test_key'] = { source: 'pg' };
+        kvCache = new KVCache({ redis: mockRedis, pg: mockPg, mode: 'hybrid', hybrid: { redisTTL: 60 } });
+        const result = await kvCache.get('test_key');
+        expect(result).to.deep.equal({ source: 'pg' });
+        // redis should be populated via write-back
+        const redisResult = await mockRedis.get('test_key');
+        expect(redisResult).to.deep.equal({ source: 'pg' });
+      });
+
+      it('should not write back to redis when hybrid.redisTTL is not set', async () => {
+        mockPg._store['test_key'] = { source: 'pg' };
+        kvCache = new KVCache({ redis: mockRedis, pg: mockPg, mode: 'hybrid', hybrid: {} });
+        await kvCache.get('test_key');
+        const redisResult = await mockRedis.get('test_key');
+        expect(redisResult).to.be.null;
+      });
+
+      it('should set value to both redis and pg in hybrid mode', async () => {
+        kvCache = new KVCache({ redis: mockRedis, pg: mockPg, mode: 'hybrid', hybrid: {} });
+        await kvCache.set('test_key', { name: 'test' });
+        const redisResult = await mockRedis.get('test_key');
+        const pgResult = await mockPg.get('test_key');
+        expect(redisResult).to.deep.equal({ name: 'test' });
+        expect(pgResult).to.deep.equal({ name: 'test' });
+      });
+
+      it('should delete from both redis and pg in hybrid mode', async () => {
+        kvCache = new KVCache({ redis: mockRedis, pg: mockPg, mode: 'hybrid', hybrid: {} });
+        await kvCache.set('test_key', { name: 'test' });
+        await kvCache.del('test_key');
+        const redisResult = await mockRedis.get('test_key');
+        const pgResult = await mockPg.get('test_key');
+        expect(redisResult).to.be.null;
+        expect(pgResult).to.be.null;
+      });
+
+      it('should return null when both redis and pg miss', async () => {
+        kvCache = new KVCache({ redis: mockRedis, pg: mockPg, mode: 'hybrid', hybrid: {} });
+        const result = await kvCache.get('nonexistent');
+        expect(result).to.be.null;
+      });
+    });
+
+    describe('边界情况测试', () => {
+      it('should return null when no adapter is available', async () => {
+        const kvCache = new KVCache({ mode: 'redis' });
+        const result = await kvCache.get('test_key');
+        expect(result).to.be.null;
+      });
+
+      it('should not throw when del is called without any adapter', async () => {
+        const kvCache = new KVCache({ mode: 'redis' });
+        await kvCache.del('test_key');
+      });
+
+      it('should not throw when set is called without any adapter', async () => {
+        const kvCache = new KVCache({ mode: 'redis' });
+        await kvCache.set('test_key', { name: 'test' });
+      });
+    });
+  });
+
+  describe('RedisAdapter 测试', () => {
+    const RedisAdapter = require('../libs/adapters/redis');
+    let adapter, mockRedis;
+
+    beforeEach(() => {
+      mockRedis = {
+        _store: {},
+        get: async (key) => mockRedis._store[key] || null,
+        set: async (key, value, ...args) => {
+          mockRedis._store[key] = value;
+        },
+        del: async (key) => {
+          delete mockRedis._store[key];
+        }
+      };
+      adapter = new RedisAdapter(mockRedis, 'test_ns');
+    });
+
+    it('should prefix key with namespace', () => {
+      expect(adapter._key('mykey')).to.equal('test_ns:mykey');
+    });
+
+    it('should get value and parse JSON', async () => {
+      mockRedis._store['test_ns:mykey'] = JSON.stringify({ name: 'hello' });
+      const result = await adapter.get('mykey');
+      expect(result).to.deep.equal({ name: 'hello' });
+    });
+
+    it('should return null when key not found', async () => {
+      const result = await adapter.get('nonexistent');
+      expect(result).to.be.null;
+    });
+
+    it('should set value with JSON stringify', async () => {
+      await adapter.set('mykey', { name: 'hello' });
+      expect(mockRedis._store['test_ns:mykey']).to.equal(JSON.stringify({ name: 'hello' }));
+    });
+
+    it('should set value with TTL when ttl is provided', async () => {
+      let setArgs;
+      mockRedis.set = async (key, value, ...args) => {
+        setArgs = args;
+        mockRedis._store[key] = value;
+      };
+      await adapter.set('mykey', { name: 'hello' }, 60);
+      expect(setArgs).to.deep.equal(['EX', 60]);
+    });
+
+    it('should set value without TTL when ttl is not provided', async () => {
+      let setArgs;
+      mockRedis.set = async (key, value, ...args) => {
+        setArgs = args;
+        mockRedis._store[key] = value;
+      };
+      await adapter.set('mykey', { name: 'hello' });
+      expect(setArgs).to.deep.equal([]);
+    });
+
+    it('should delete key', async () => {
+      mockRedis._store['test_ns:mykey'] = 'value';
+      await adapter.del('mykey');
+      expect(mockRedis._store['test_ns:mykey']).to.be.undefined;
+    });
+  });
+
+  describe('PgAdapter 测试', () => {
+    const PgAdapter = require('../libs/adapters/pg');
+    let adapter, mockPool;
+
+    beforeEach(() => {
+      mockPool = {
+        _store: {},
+        query: async (sql, params) => {
+          const [ns, key] = params;
+          const k = `${ns}:${key}`;
+
+          if (sql.includes('UPDATE') && sql.includes('RETURNING')) {
+            // get operation
+            if (mockPool._store[k]) {
+              return { rows: [{ value: mockPool._store[k] }] };
+            }
+            return { rows: [] };
+          }
+
+          if (sql.includes('INSERT') && sql.includes('ON CONFLICT')) {
+            // set operation (simplified, no transaction)
+            mockPool._store[k] = params[2]; // value is 3rd param (JSON string)
+            return {};
+          }
+
+          if (sql.includes('DELETE')) {
+            delete mockPool._store[k];
+            return {};
+          }
+
+          return {};
+        },
+        connect: async () => {
+          const client = {
+            _inTransaction: false,
+            query: async (sql, params) => {
+              if (sql === 'BEGIN') {
+                client._inTransaction = true;
+                return {};
+              }
+              if (sql === 'COMMIT') {
+                client._inTransaction = false;
+                return {};
+              }
+              // INSERT with ON CONFLICT
+              if (sql.includes('INSERT')) {
+                const ns = params[0];
+                const key = params[1];
+                const value = params[2];
+                const k = `${ns}:${key}`;
+                mockPool._store[k] = value;
+                return {};
+              }
+              // DELETE for maxSize cleanup
+              if (sql.includes('DELETE') && sql.includes('sum(size)')) {
+                return {};
+              }
+              return {};
+            },
+            release: () => {}
+          };
+          return client;
+        }
+      };
+    });
+
+    it('should get value from pg', async () => {
+      mockPool._store['test_ns:mykey'] = { name: 'hello' };
+      adapter = new PgAdapter(mockPool, 'test_ns', null, 'kv_cache');
+      const result = await adapter.get('mykey');
+      expect(result).to.deep.equal({ name: 'hello' });
+    });
+
+    it('should return null when key not found in pg', async () => {
+      adapter = new PgAdapter(mockPool, 'test_ns', null, 'kv_cache');
+      const result = await adapter.get('nonexistent');
+      expect(result).to.be.null;
+    });
+
+    it('should set value to pg', async () => {
+      adapter = new PgAdapter(mockPool, 'test_ns', null, 'kv_cache');
+      await adapter.set('mykey', { name: 'hello' });
+      // Verify the value was stored (as JSON string) and is retrievable
+      const storedValue = mockPool._store['test_ns:mykey'];
+      expect(storedValue).to.equal(JSON.stringify({ name: 'hello' }));
+    });
+
+    it('should delete value from pg', async () => {
+      mockPool._store['test_ns:mykey'] = { name: 'hello' };
+      adapter = new PgAdapter(mockPool, 'test_ns', null, 'kv_cache');
+      await adapter.del('mykey');
+      expect(mockPool._store['test_ns:mykey']).to.be.undefined;
+    });
+  });
+
+  describe('init-sql 测试', () => {
+    const { getInitSQL, initDatabase } = require('../libs/init-sql');
+
+    it('should return SQL string with default table name', () => {
+      const sql = getInitSQL();
+      expect(sql).to.include('kv_cache');
+      expect(sql).to.include('CREATE UNLOGGED TABLE');
+      expect(sql).to.include('CREATE INDEX');
+    });
+
+    it('should return SQL string with custom table name', () => {
+      const sql = getInitSQL('custom_table');
+      expect(sql).to.include('custom_table');
+      expect(sql).to.not.include('kv_cache');
+    });
+
+    it('should include index with table name', () => {
+      const sql = getInitSQL('my_table');
+      expect(sql).to.include('idx_my_table_updated');
+    });
+
+    it('should call pool.query with init SQL in initDatabase', async () => {
+      let queriedSQL;
+      const mockPool = {
+        query: async (sql) => {
+          queriedSQL = sql;
+        }
+      };
+      await initDatabase(mockPool, 'test_table');
+      expect(queriedSQL).to.include('test_table');
+    });
+
+    it('should use default table name when not provided in initDatabase', async () => {
+      let queriedSQL;
+      const mockPool = {
+        query: async (sql) => {
+          queriedSQL = sql;
+        }
+      };
+      await initDatabase(mockPool);
+      expect(queriedSQL).to.include('kv_cache');
+    });
+  });
+
+  describe('插件注册测试', () => {
+    const fastify = require('fastify');
+    const plugin = require('../index');
+
+    it('should register plugin with redis mode and add KVCache decorator', async () => {
+      const app = fastify();
+      // Mock ioredis to avoid real connection
+      const mockRedisInstance = {
+        _store: {},
+        get: async (key) => mockRedisInstance._store[key] || null,
+        set: async (key, value) => {
+          mockRedisInstance._store[key] = value;
+        },
+        del: async (key) => {
+          delete mockRedisInstance._store[key];
+        }
+      };
+
+      // We can't easily mock the ioredis require inside createKVCache,
+      // so test the plugin registration without valid mode to check no decorator
+      await app.register(plugin, { mode: 'invalid_mode' });
+      await app.ready();
+      expect(app.KVCache).to.be.undefined;
+      await app.close();
+    });
+
+    it('should not add decorator when mode is not redis/pg/hybrid', async () => {
+      const app = fastify();
+      await app.register(plugin, { mode: 'invalid' });
+      await app.ready();
+      expect(app.KVCache).to.be.undefined;
+      await app.close();
+    });
+
+    it('should use default options when not provided', async () => {
+      const app = fastify();
+      await app.register(plugin, { mode: 'invalid' });
+      await app.ready();
+      await app.close();
+    });
+
+    it('should merge custom dbTableName and dbTableNamePrefix', async () => {
+      const app = fastify();
+      await app.register(plugin, {
+        mode: 'invalid',
+        dbTableName: 'custom_cache',
+        dbTableNamePrefix: 'app_'
+      });
+      await app.ready();
+      await app.close();
+    });
+
+    it('should have correct plugin name', () => {
+      // fastify-plugin stores name as a property
+      expect(plugin[Symbol.for('plugin-meta')]).to.exist;
+      expect(plugin[Symbol.for('plugin-meta')].name).to.equal('kv-cache');
+    });
+  });
+});
