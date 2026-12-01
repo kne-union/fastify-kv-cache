@@ -20,7 +20,11 @@ ON ${tableName} (namespace, updated_at);
 `;
 }
 
-async function initDatabase(pool, tableName = 'kv_cache') {
+async function initDatabase(poolOrAdapter, tableName = 'kv_cache') {
+  const pool = typeof poolOrAdapter?.query === 'function' ? poolOrAdapter : poolOrAdapter?.pool;
+  if (!pool || typeof pool.query !== 'function') {
+    throw new Error('initDatabase 需要 pg.Pool（或带 .pool 的 PgAdapter）');
+  }
   await pool.query(getInitSQL(tableName));
 }
 

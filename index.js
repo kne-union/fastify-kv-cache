@@ -12,7 +12,8 @@ module.exports = fp(
       {
         name: 'KVCache',
         dbTableName: 'kv_cache',
-        dbTableNamePrefix: 't_'
+        dbTableNamePrefix: 't_',
+        syncDB: false
       },
       options
     );
@@ -32,6 +33,20 @@ module.exports = fp(
       KVCache.initSQL = getInitSQL(tableName);
       KVCache.getInitSQL = getInitSQL;
       KVCache.initDatabase = initDatabase;
+
+      fastify.addHook('onReady', async () => {
+        if (options.mode === 'pg' || options.mode === 'hybrid') {
+          if (!options.syncDB) {
+            console.warn(`没有开启数据库同步，请自行执行sql:
+            -------
+            ${KVCache.initSQL}
+            -------
+            `);
+          }
+          // KVCache.pg 是 PgAdapter，真正的 pg.Pool 在 .pool
+          await KVCache.initDatabase(KVCache.pg.pool, tableName);
+        }
+      });
 
       fastify.decorate('KVCache', KVCache);
     }

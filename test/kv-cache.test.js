@@ -395,6 +395,17 @@ describe('@kne/fastify-kv-cache', () => {
       await initDatabase(mockPool);
       expect(queriedSQL).to.include('kv_cache');
     });
+
+    it('should accept PgAdapter-like object with .pool', async () => {
+      let queriedSQL;
+      const mockPool = {
+        query: async (sql) => {
+          queriedSQL = sql;
+        }
+      };
+      await initDatabase({ pool: mockPool }, 'via_adapter');
+      expect(queriedSQL).to.include('via_adapter');
+    });
   });
 
   describe('插件注册测试', () => {
@@ -453,6 +464,33 @@ describe('@kne/fastify-kv-cache', () => {
       // fastify-plugin stores name as a property
       expect(plugin[Symbol.for('plugin-meta')]).to.exist;
       expect(plugin[Symbol.for('plugin-meta')].name).to.equal('kv-cache');
+    });
+  });
+
+  describe('createKVCache 按 mode 懒加载依赖', () => {
+    const { createKVCache } = require('../libs/kv-cache');
+    const Module = require('module');
+
+    it('pg mode should not require ioredis', () => {
+      const orig = Module.prototype.require;
+      Module.prototype.require = function (id) {
+        if (id === 'ioredis') {
+          throw new Error('ioredis should not be required in pg mode');
+        }
+        return orig.apply(this, arguments);
+      };
+      try {
+        const cache = createKVCache({
+          mode: 'pg',
+          namespace: 'test',
+          pg: { host: '127.0.0.1', port: 5432, user: 'u', password: 'p', database: 'd' }
+        });
+        expect(cache.mode).to.equal('pg');
+        expect(cache.redis).to.be.undefined;
+        expect(cache.pg).to.exist;
+      } finally {
+        Module.prototype.require = orig;
+      }
     });
   });
 });

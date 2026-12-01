@@ -54,15 +54,14 @@ class KVCache {
 function createKVCache(options) {
   const { mode, namespace = 'default', redis: redisConfig, pg: pgConfig, hybrid = {}, tableName = 'kv_cache' } = options;
 
-  const Redis = require('ioredis');
-  const { Pool } = require('pg');
-
   let redisAdapter, pgAdapter;
 
   if (mode === 'redis' || mode === 'hybrid') {
     if (!redisConfig) {
       throw new Error('Redis configuration is required when mode is redis or hybrid');
     }
+    // 仅 redis/hybrid 才加载 ioredis，纯 pg 宿主不必安装
+    const Redis = require('ioredis');
     const redis = new Redis(redisConfig);
     redisAdapter = new RedisAdapter(redis, namespace);
   }
@@ -71,6 +70,7 @@ function createKVCache(options) {
     if (!pgConfig) {
       throw new Error('PostgreSQL configuration is required when mode is pg or hybrid');
     }
+    const { Pool } = require('pg');
     const pool = new Pool(pgConfig);
     pgAdapter = new PgAdapter(pool, namespace, hybrid?.pgMaxSize, tableName);
   }

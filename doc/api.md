@@ -17,7 +17,7 @@ await fastify.ready();
 
 | 参数名 | 类型 | 必填 | 默认值 | 说明 |
 |--------|------|------|--------|------|
-| mode | string | 是 | - | 缓存模式：`redis`、`pg`、`hybrid` |
+| mode | string | 是 | - | 缓存模式：`redis`、`pg`、`hybrid`（无默认值，须显式传入；`pg` 只加载 `pg`，不依赖 `ioredis`） |
 | namespace | string | 否 | `default` | 命名空间，用于隔离不同用途的缓存 |
 | redis | object | mode 为 redis/hybrid 时必填 | - | Redis 连接配置（ioredis 格式） |
 | pg | object | mode 为 pg/hybrid 时必填 | - | PostgreSQL 连接配置（pg.Pool 格式） |
