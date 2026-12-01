@@ -43,8 +43,8 @@ module.exports = fp(
             -------
             `);
           }
-          //检查数据库是否初始化
-          await KVCache.initDatabase(KVCache.pg, tableName);
+          // KVCache.pg 是 PgAdapter，真正的 pg.Pool 在 .pool
+          await KVCache.initDatabase(KVCache.pg.pool, tableName);
         }
       });
 

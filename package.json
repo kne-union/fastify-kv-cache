@@ -48,7 +48,17 @@
   },
   "homepage": "https://github.com/kne-union/fastify-kv-cache#readme",
   "peerDependencies": {
-    "fastify-plugin": ">=5"
+    "fastify-plugin": ">=5",
+    "ioredis": ">=5",
+    "pg": ">=8"
+  },
+  "peerDependenciesMeta": {
+    "ioredis": {
+      "optional": true
+    },
+    "pg": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "@fastify/env": "^5.0.2",
