@@ -151,6 +151,30 @@ await fastify.ready();
 
 **返回值**: 无
 
+##### acquire(key, value, ttl)
+
+原子抢占：`key` 不存在或已过期时写入 `value` 并返回 `true`；已存在且未过期时不写入，返回 `false`。多实例同时抢占同一个 `key` 只有一个返回 `true`，可用于分布式锁、多实例只让一个执行定时任务等场景。锁到期自动失效，无需主动释放；需要提前释放时调用 `del(key)`。
+
+| 参数 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| key | string | 是 | 抢占的键 |
+| value | any | 是 | 写入的值（如持有者标识，自动 JSON 序列化） |
+| ttl | number | 是 | 有效期（秒），必须为正整数 |
+
+**行为**：
+- `pg` 模式：`INSERT ... ON CONFLICT (namespace, key) DO UPDATE ... WHERE expires_at <= now() RETURNING`，依赖 `(namespace, key)` 主键保证并发时只有一方成功
+- `redis` 模式：`SET key value EX ttl NX`
+- `hybrid` 模式：以 PostgreSQL 抢占结果为准，抢到后同步写入 Redis
+
+**返回值**: `boolean`，是否抢到
+
+```javascript
+const acquired = await fastify.KVCache.acquire('job:daily-report', { instance: process.pid }, 60);
+if (acquired) {
+  // 只有一个实例会执行到这里
+}
+```
+
 #### 静态属性与方法
 
 除了实例方法外，`fastify.KVCache` 还提供以下静态属性：

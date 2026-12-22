@@ -67,6 +67,27 @@ class PgAdapter {
   async del(key) {
     await this.pool.query(`DELETE FROM ${this.tableName} WHERE namespace = $1 AND key = $2`, [this.ns, key]);
   }
+
+  // 依赖 (namespace, key) 主键：并发 INSERT 时只有一方写入或覆盖已过期记录，其余拿不到 RETURNING 行
+  async acquire(key, value, ttl) {
+    const v = JSON.stringify(value);
+    const r = await this.pool.query(
+      `
+      INSERT INTO ${this.tableName} (namespace, key, value, size, expires_at)
+      VALUES ($1,$2,$3,$4, now() + ($5::int||'s')::interval)
+      ON CONFLICT (namespace, key)
+      DO UPDATE SET
+        value = EXCLUDED.value,
+        size = EXCLUDED.size,
+        updated_at = now(),
+        expires_at = EXCLUDED.expires_at
+      WHERE ${this.tableName}.expires_at IS NOT NULL AND ${this.tableName}.expires_at <= now()
+      RETURNING key
+      `,
+      [this.ns, key, v, Buffer.byteLength(v), ttl]
+    );
+    return r.rows.length > 0;
+  }
 }
 
 module.exports = PgAdapter;

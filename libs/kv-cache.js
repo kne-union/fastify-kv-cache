@@ -49,6 +49,24 @@ class KVCache {
   async del(key) {
     await Promise.allSettled([this.redis?.del(key), this.pg?.del(key)]);
   }
+
+  /** 原子抢占：key 不存在或已过期时写入并返回 true，否则返回 false；hybrid 以 PostgreSQL 为准，抢到后同步写 Redis */
+  async acquire(key, value, ttl) {
+    if (!Number.isInteger(ttl) || ttl < 1) {
+      throw new Error('acquire 的 ttl 必须为正整数（秒）');
+    }
+    if (this.mode !== 'redis' && this.pg) {
+      const acquired = await this.pg.acquire(key, value, ttl);
+      if (acquired && this.redis) {
+        await this.redis.set(key, value, ttl);
+      }
+      return acquired;
+    }
+    if (this.redis) {
+      return this.redis.acquire(key, value, ttl);
+    }
+    return false;
+  }
 }
 
 function createKVCache(options) {
