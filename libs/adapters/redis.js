@@ -27,6 +27,11 @@ class RedisAdapter {
   async del(key) {
     await this.redis.del(this._key(key));
   }
+
+  async acquire(key, value, ttl) {
+    const r = await this.redis.set(this._key(key), JSON.stringify(value), 'EX', ttl, 'NX');
+    return r === 'OK';
+  }
 }
 
 module.exports = RedisAdapter;

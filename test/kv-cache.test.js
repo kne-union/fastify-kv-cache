@@ -493,4 +493,110 @@ describe('@kne/fastify-kv-cache', () => {
       }
     });
   });
+
+  describe('acquire 原子抢占', () => {
+    const RedisAdapter = require('../libs/adapters/redis');
+    const PgAdapter = require('../libs/adapters/pg');
+
+    // 按 SET NX EX 语义模拟 Redis：已存在且未过期时返回 null
+    const createNxRedis = () => {
+      const store = new Map();
+      return {
+        store,
+        calls: [],
+        async set(key, value, ...args) {
+          this.calls.push(args);
+          const nx = args.includes('NX');
+          const exIndex = args.indexOf('EX');
+          const current = store.get(key);
+          if (nx && current && current.expiresAt > Date.now()) return null;
+          store.set(key, { value, expiresAt: exIndex >= 0 ? Date.now() + args[exIndex + 1] * 1000 : Infinity });
+          return 'OK';
+        },
+        async get(key) {
+          const current = store.get(key);
+          return current && current.expiresAt > Date.now() ? current.value : null;
+        },
+        async del(key) {
+          store.delete(key);
+        }
+      };
+    };
+
+    // 按 INSERT ... ON CONFLICT DO UPDATE ... WHERE 已过期 RETURNING 语义模拟 PostgreSQL，每条语句原子执行
+    const createConflictPool = () => {
+      const rows = new Map();
+      const sqls = [];
+      return {
+        rows,
+        sqls,
+        async query(sql, params) {
+          sqls.push(sql);
+          const [ns, key, value, , ttl] = params;
+          const k = `${ns}:${key}`;
+          await new Promise(resolve => setImmediate(resolve));
+          const current = rows.get(k);
+          if (current && current.expiresAt > Date.now()) return { rows: [] };
+          rows.set(k, { value, expiresAt: Date.now() + ttl * 1000 });
+          return { rows: [{ key }] };
+        }
+      };
+    };
+
+    it('RedisAdapter.acquire should use SET NX EX and return whether it acquired', async () => {
+      const redis = createNxRedis();
+      const adapter = new RedisAdapter(redis, 'ns');
+      expect(await adapter.acquire('lock', { owner: 'a' }, 30)).to.equal(true);
+      expect(await adapter.acquire('lock', { owner: 'b' }, 30)).to.equal(false);
+      expect(redis.calls[0]).to.deep.equal(['EX', 30, 'NX']);
+      expect(JSON.parse(redis.store.get('ns:lock').value)).to.deep.equal({ owner: 'a' });
+    });
+
+    it('PgAdapter.acquire should only overwrite expired rows and rely on RETURNING', async () => {
+      const pool = createConflictPool();
+      const adapter = new PgAdapter(pool, 'ns', null, 't_kv_cache');
+      expect(await adapter.acquire('lock', { owner: 'a' }, 30)).to.equal(true);
+      expect(await adapter.acquire('lock', { owner: 'b' }, 30)).to.equal(false);
+      expect(pool.sqls[0]).to.include('ON CONFLICT (namespace, key)');
+      expect(pool.sqls[0]).to.include('WHERE t_kv_cache.expires_at IS NOT NULL AND t_kv_cache.expires_at <= now()');
+      expect(pool.sqls[0]).to.include('RETURNING key');
+      pool.rows.get('ns:lock').expiresAt = Date.now() - 1;
+      expect(await adapter.acquire('lock', { owner: 'b' }, 30)).to.equal(true);
+      expect(JSON.parse(pool.rows.get('ns:lock').value)).to.deep.equal({ owner: 'b' });
+    });
+
+    it('multiple instances acquiring the same key concurrently should have exactly one winner', async () => {
+      const pool = createConflictPool();
+      const redis = createNxRedis();
+      const pgInstances = ['a', 'b', 'c'].map(() => new KVCache({ pg: new PgAdapter(pool, 'ns', null, 't_kv_cache'), mode: 'pg' }));
+      const redisInstances = ['a', 'b', 'c'].map(() => new KVCache({ redis: new RedisAdapter(redis, 'ns'), mode: 'redis' }));
+      const pgResults = await Promise.all(pgInstances.map((cache, index) => cache.acquire('tick', { instance: index }, 60)));
+      const redisResults = await Promise.all(redisInstances.map((cache, index) => cache.acquire('tick', { instance: index }, 60)));
+      expect(pgResults.filter(Boolean)).to.have.length(1);
+      expect(redisResults.filter(Boolean)).to.have.length(1);
+    });
+
+    it('hybrid mode should acquire on pg and mirror the winner to redis', async () => {
+      const pool = createConflictPool();
+      const redis = createNxRedis();
+      const cache = new KVCache({ pg: new PgAdapter(pool, 'ns', null, 't_kv_cache'), redis: new RedisAdapter(redis, 'ns'), mode: 'hybrid' });
+      expect(await cache.acquire('lock', { owner: 'a' }, 30)).to.equal(true);
+      expect(await cache.get('lock')).to.deep.equal({ owner: 'a' });
+      expect(await cache.acquire('lock', { owner: 'b' }, 30)).to.equal(false);
+      expect(await cache.get('lock')).to.deep.equal({ owner: 'a' });
+    });
+
+    it('should reject a missing or non-integer ttl', async () => {
+      const cache = new KVCache({ redis: new RedisAdapter(createNxRedis(), 'ns'), mode: 'redis' });
+      for (const ttl of [undefined, 0, 1.5, '10']) {
+        let error;
+        try {
+          await cache.acquire('lock', 1, ttl);
+        } catch (e) {
+          error = e;
+        }
+        expect(error, String(ttl)).to.be.an('error');
+      }
+    });
+  });
 });
